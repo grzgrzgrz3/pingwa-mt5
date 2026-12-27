@@ -7,7 +7,7 @@
 #property link      "https://pingwa.dev/metatrader"
 #property version   "1.00"
 #property description "Sends a WhatsApp message to your own phone when a position closes,"
-#property description "with the result and the reason: stop loss, take profit or by hand."
+#property description "with the result and the reason: stop loss, take profit or stop out."
 #property description "It only reads your account. It never opens, changes or closes a trade."
 #property description "Allow https://pingwa.dev in Tools > Options > Experts > WebRequest."
 
@@ -20,6 +20,9 @@
 #define REFUSED_S        900     // pingwa said no: out of messages, or the daily limit
 #define MARGIN_REPEAT_S  3600
 
+//+------------------------------------------------------------------+
+//| Inputs                                                           |
+//+------------------------------------------------------------------+
 input string InpKey          = "";     // pingwa key (starts with pw_)
 input bool   InpClosed       = true;   // Message when a position closes
 input bool   InpOpened       = false;  // Message when a position opens
@@ -43,6 +46,8 @@ bool     g_margin_low = false;
 datetime g_margin_told = 0;
 
 //+------------------------------------------------------------------+
+//| Reads the key and starts the timer                               |
+//+------------------------------------------------------------------+
 int OnInit()
   {
    g_key = InpKey;
@@ -64,6 +69,9 @@ int OnInit()
    return(INIT_SUCCEEDED);
   }
 
+//+------------------------------------------------------------------+
+//| Stops the timer and clears the text on the chart                 |
+//+------------------------------------------------------------------+
 void OnDeinit(const int reason)
   {
    EventKillTimer();
@@ -77,11 +85,16 @@ void OnTick()
       Work();
   }
 
+//+------------------------------------------------------------------+
+//| Runs every 2 seconds                                             |
+//+------------------------------------------------------------------+
 void OnTimer()
   {
    Work();
   }
 
+//+------------------------------------------------------------------+
+//| One round: collect the news, then send it                        |
 //+------------------------------------------------------------------+
 void Work()
   {
@@ -124,11 +137,17 @@ bool Start()
    return(true);
   }
 
+//+------------------------------------------------------------------+
+//| Names of the values kept in the terminal, one set per account    |
+//+------------------------------------------------------------------+
 string Name(const string what)
   {
    return("pingwa." + (string)AccountInfoInteger(ACCOUNT_LOGIN) + "." + what);
   }
 
+//+------------------------------------------------------------------+
+//| Saves the last deal that was sent                                |
+//+------------------------------------------------------------------+
 void Remember()
   {
    if(MQLInfoInteger(MQL_TESTER))
@@ -149,7 +168,7 @@ void CollectDeals()
       g_seen_time = oldest;
       g_seen_deal = 0;
      }
-   // to: far ahead, because a deal can be newer than the last quote
+// to: far ahead, because a deal can be newer than the last quote
    if(!HistorySelect((datetime)(g_seen_time / 1000), TimeCurrent() + MAX_AGE_S))
       return;
    string lines = "";
@@ -219,12 +238,15 @@ string DealLine(const ulong deal)
       return("");
    double result = HistoryDealGetDouble(deal, DEAL_PROFIT) + HistoryDealGetDouble(deal, DEAL_SWAP) +
                    HistoryDealGetDouble(deal, DEAL_COMMISSION) + HistoryDealGetDouble(deal, DEAL_FEE);
-   // the deal that closes a buy is a sell
+// the deal that closes a buy is a sell
    return((result < 0 ? Emoji(0xD83D, 0xDD34) : Emoji(0xD83D, 0xDFE2)) + " " + symbol + " " +
           (type == DEAL_TYPE_SELL ? "buy" : "sell") + " " + volume + " closed at " + price + ": " +
           (result > 0 ? "+" : "") + Money(result) + Reason(HistoryDealGetInteger(deal, DEAL_REASON)));
   }
 
+//+------------------------------------------------------------------+
+//| Why the position closed, "" = by hand or by a program            |
+//+------------------------------------------------------------------+
 string Reason(const long reason)
   {
    if(reason == DEAL_REASON_SL)
@@ -236,6 +258,9 @@ string Reason(const long reason)
    return("");
   }
 
+//+------------------------------------------------------------------+
+//| Volume with 2 to 8 digits                                        |
+//+------------------------------------------------------------------+
 string Lots(const double volume)
   {
    int digits = 2;
@@ -244,6 +269,9 @@ string Lots(const double volume)
    return(DoubleToString(volume, digits));
   }
 
+//+------------------------------------------------------------------+
+//| Price with the digits of the symbol                              |
+//+------------------------------------------------------------------+
 string Price(const double price, const string symbol)
   {
    long digits = 5;
@@ -252,12 +280,18 @@ string Price(const double price, const string symbol)
    return(DoubleToString(price, (int)digits));
   }
 
+//+------------------------------------------------------------------+
+//| Amount in the account currency                                   |
+//+------------------------------------------------------------------+
 string Money(const double amount)
   {
    return(DoubleToString(amount, (int)AccountInfoInteger(ACCOUNT_CURRENCY_DIGITS)) + " " +
           AccountInfoString(ACCOUNT_CURRENCY));
   }
 
+//+------------------------------------------------------------------+
+//| One emoji from its two UTF-16 halves                             |
+//+------------------------------------------------------------------+
 string Emoji(const int high, const int low)
   {
    return(ShortToString((ushort)high) + ShortToString((ushort)low));
@@ -282,6 +316,8 @@ void CheckMargin()
   }
 
 //+------------------------------------------------------------------+
+//| Keeps one message until it is sent                               |
+//+------------------------------------------------------------------+
 void Queue(const string text, const string id)
   {
    g_text = (InpAccountName == "" ? "" : InpAccountName + "\n") + text;
@@ -291,6 +327,9 @@ void Queue(const string text, const string id)
    g_text_is_margin = false;
   }
 
+//+------------------------------------------------------------------+
+//| The message is sent: go on from its last deal                    |
+//+------------------------------------------------------------------+
 void Done()
   {
    if(g_text_is_margin)
@@ -304,6 +343,9 @@ void Done()
    Remember();
   }
 
+//+------------------------------------------------------------------+
+//| Posts the message and decides when to try again                  |
+//+------------------------------------------------------------------+
 void Send()
   {
    if(MQLInfoInteger(MQL_TESTER))
@@ -328,36 +370,44 @@ void Send()
       Done();
       Status("Last message sent " + TimeToString(TimeLocal(), TIME_DATE | TIME_MINUTES));
      }
-   else if(status == -1 && error == ERR_FUNCTION_NOT_ALLOWED)
-     {
-      // keeps trying, so it starts by itself when the address is in the list
-      string help = "Allow " + PINGWA_URL + ": Tools > Options > Experts > Allow WebRequest";
-      Later(RETRY_S, help);
-      if(!g_url_told)
-         Alert("pingwa: ", help);
-      g_url_told = true;
-     }
-   else if(status == 401)
-      Stop("This key is wrong. Check it in the inputs.");
-   else if(status == 403)                   // for example: you sent "stop" on WhatsApp
-      Stop(Field(said, "message"));
-   else if(status == 402 || status == 409 || status == 429)
-      Later(REFUSED_S, "Not sent: " + Field(said, "message"));
-   else if(status >= 400 && status < 500 && status != 408)
-     {
-      Print("pingwa: message dropped, HTTP ", status, " ", said);
-      Done();
-     }
    else
-     {
-      // the first request after a pause often fails, because the old connection is closed by then
-      g_failed++;
-      Later(g_failed == 1 ? 2 : RETRY_S, "No connection to pingwa, HTTP " + (string)status + ", error " + (string)error);
-      return;
-     }
+      if(status == -1 && error == ERR_FUNCTION_NOT_ALLOWED)
+        {
+         // keeps trying, so it starts by itself when the address is in the list
+         string help = "Allow " + PINGWA_URL + ": Tools > Options > Experts > Allow WebRequest";
+         Later(RETRY_S, help);
+         if(!g_url_told)
+            Alert("pingwa: ", help);
+         g_url_told = true;
+        }
+      else
+         if(status == 401)
+            Stop("This key is wrong. Check it in the inputs.");
+         else
+            if(status == 403)                   // for example: you sent "stop" on WhatsApp
+               Stop(Field(said, "message"));
+            else
+               if(status == 402 || status == 409 || status == 429)
+                  Later(REFUSED_S, "Not sent: " + Field(said, "message"));
+               else
+                  if(status >= 400 && status < 500 && status != 408)
+                    {
+                     Print("pingwa: message dropped, HTTP ", status, " ", said);
+                     Done();
+                    }
+                  else
+                    {
+                     // the first request after a pause often fails, because the old connection is closed by then
+                     g_failed++;
+                     Later(g_failed == 1 ? 2 : RETRY_S, "No connection to pingwa, HTTP " + (string)status + ", error " + (string)error);
+                     return;
+                    }
    g_failed = 0;
   }
 
+//+------------------------------------------------------------------+
+//| Tries again after some seconds                                   |
+//+------------------------------------------------------------------+
 void Later(const int seconds, const string why)
   {
    g_retry_at = TimeLocal() + seconds;
@@ -365,6 +415,9 @@ void Later(const int seconds, const string why)
    Status(why + "\nNext try " + TimeToString(g_retry_at, TIME_SECONDS));
   }
 
+//+------------------------------------------------------------------+
+//| Gives up until the inputs change                                 |
+//+------------------------------------------------------------------+
 void Stop(const string why)
   {
    g_stopped = true;
@@ -372,6 +425,9 @@ void Stop(const string why)
    Alert("pingwa: ", why);
   }
 
+//+------------------------------------------------------------------+
+//| Shows a line on the chart                                        |
+//+------------------------------------------------------------------+
 void Status(const string text)
   {
    Comment("pingwa: ", text);
@@ -389,12 +445,14 @@ string Json(const string text)
       ushort c = StringGetCharacter(text, i);
       if(c == '"' || c == '\\')
          out += "\\" + ShortToString(c);
-      else if(c == '\n')
-         out += "\\n";
-      else if(c < 32 || c > 126)
-         out += StringFormat("\\u%04x", c);
       else
-         out += ShortToString(c);
+         if(c == '\n')
+            out += "\\n";
+         else
+            if(c < 32 || c > 126)
+               out += StringFormat("\\u%04x", c);
+            else
+               out += ShortToString(c);
      }
    return(out);
   }
